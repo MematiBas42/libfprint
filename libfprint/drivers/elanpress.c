@@ -55,6 +55,15 @@ struct _FpiDeviceElanPress
   unsigned short *prev_frame;
   guint           still_frames;
 
+  /* imaging a touch again after a press that did not match: the frame that
+   * was scored, how often that has been done for this touch, and the frames
+   * seen since, in total and without the finger having moved */
+  gboolean        resample;
+  unsigned short *scored_frame;
+  guint           num_resamples;
+  guint           resample_frames;
+  guint           unmoved_frames;
+
   /* hold capture off until the sensor has read clear for a while, so that
    * one finger left resting cannot stand in for several separate presses.
    * It carries over from one action to the next: a touch is imaged as soon
@@ -325,6 +334,8 @@ elanpress_reset_capture (FpiDeviceElanPress *self)
   self->idle_frames = 0;
   self->bg_refresh = FALSE;
   self->still_frames = 0;
+  self->resample_frames = 0;
+  self->unmoved_frames = 0;
   g_clear_pointer (&self->last_frame, g_free);
   g_clear_pointer (&self->prev_frame, g_free);
 }
@@ -455,6 +466,30 @@ elanpress_finger_is_still (FpiDeviceElanPress *self)
   return corr >= ELANPRESS_STILL_CORRELATION;
 }
 
+/* a finger that did not match is still down: image it again if it has been
+ * slid somewhere else. Returns TRUE once there is nothing more to wait for,
+ * with or without a frame taken. */
+static gboolean
+elanpress_resample_poll (FpiDeviceElanPress *self)
+{
+  gdouble corr = elanpress_frame_correlation (self->last_frame, self->scored_frame,
+                                              self->background,
+                                              elanpress_frame_size (self));
+  gboolean moved = corr < ELANPRESS_MOVED_CORRELATION;
+
+  if (moved && elanpress_finger_is_still (self))
+    {
+      fp_dbg ("finger moved (correlation %.3f), imaging it again", corr);
+      elanpress_take_frame (self, g_steal_pointer (&self->last_frame));
+      return TRUE;
+    }
+
+  self->unmoved_frames = moved ? 0 : self->unmoved_frames + 1;
+
+  return ++self->resample_frames >= ELANPRESS_RESAMPLE_MAX_FRAMES ||
+         self->unmoved_frames >= ELANPRESS_RESAMPLE_STILL_FRAMES;
+}
+
 static void
 capture_run_state (FpiSsm *ssm, FpDevice *dev)
 {
@@ -555,8 +590,16 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
               break;
             }
 
-          if (elanpress_finger_is_still (self) ||
-              ++self->still_frames >= ELANPRESS_STILL_MAX_FRAMES)
+          if (self->resample)
+            {
+              if (elanpress_resample_poll (self))
+                {
+                  fpi_ssm_mark_completed (ssm);
+                  break;
+                }
+            }
+          else if (elanpress_finger_is_still (self) ||
+                   ++self->still_frames >= ELANPRESS_STILL_MAX_FRAMES)
             {
               elanpress_take_frame (self, g_steal_pointer (&self->last_frame));
               if (self->num_frames >= ELANPRESS_MAX_FRAMES)
@@ -576,6 +619,13 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
         }
 
       g_clear_pointer (&self->last_frame, g_free);
+
+      if (self->resample)
+        {
+          fp_dbg ("finger lifted without another image");
+          fpi_ssm_mark_completed (ssm);
+          break;
+        }
 
       /* a tap too short to come to rest: use the last frame it left */
       if (self->num_frames == 0 && self->prev_frame)
@@ -618,6 +668,8 @@ elanpress_capture_touch (FpiDeviceElanPress *self, FpiSsmCompletedCallback done)
   FpiSsm *ssm;
 
   elanpress_reset_capture (self);
+  /* the finger is already down when it is imaged again */
+  self->settled = self->resample;
   /* one extra state acts as the post-frame decision point */
   ssm = fpi_ssm_new (FP_DEVICE (self), capture_run_state,
                      CAPTURE_NUM_STATES + 1);
@@ -727,6 +779,20 @@ elanpress_match_cleanup (FpiDeviceElanPress *self)
 {
   g_clear_pointer (&self->score_sums, g_free);
   self->num_score_sums = 0;
+  self->resample = FALSE;
+  self->num_resamples = 0;
+  g_clear_pointer (&self->scored_frame, g_free);
+}
+
+/* the images of one touch count as one sample with their best score, which
+ * only works out while a decision takes a single sample */
+G_STATIC_ASSERT (ELANPRESS_MATCH_SAMPLES == 1);
+
+static void
+elanpress_match_add_score (FpiDeviceElanPress *self, guint i, gint score)
+{
+  /* an unusable stored print scores below zero; clamp so it simply never wins */
+  self->score_sums[i] = MAX (self->score_sums[i], MAX (score, 0));
 }
 
 /* one running total per candidate print, allocated on the first press */
@@ -845,6 +911,12 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
     }
 
   probe = elanpress_process_touch (self);
+  if (self->frames)
+    {
+      g_free (self->scored_frame);
+      self->scored_frame = g_memdup2 (self->frames->data,
+                                      elanpress_frame_size (self) * sizeof (unsigned short));
+    }
   elanpress_reset_capture (self);
 
   if (probe)
@@ -863,6 +935,13 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
   /* whatever happens next needs its own press */
   self->wait_for_finger_off = TRUE;
   self->finger_off_frames = 0;
+
+  if (!probe && self->resample)
+    {
+      /* the finger was lifted or stayed where it did not match */
+      elanpress_match_report (dev);
+      return;
+    }
 
   if (!probe)
     {
@@ -904,9 +983,7 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
           FpPrint *print = g_ptr_array_index (gallery, i);
           gint c = elanpress_match_print (self, features, print);
 
-          /* an unusable stored print scores below zero; clamp so it simply
-           * never wins instead of dragging its own running total down */
-          self->score_sums[i] += MAX (c, 0);
+          elanpress_match_add_score (self, i, c);
           press_best = MAX (press_best, c);
           /* one confident hit is enough; spare the remaining prints */
           if (press_best >= ELANPRESS_MATCH_MIN_PAIRS)
@@ -940,15 +1017,26 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
           return;
         }
 
-      self->score_sums[0] += c;
+      elanpress_match_add_score (self, 0, c);
       press_best = c;
     }
 
-  self->match_sample++;
+  if (!self->resample)
+    self->match_sample++;
 
   fp_dbg ("press %d of %d: %d pairs from %d frame(s), %u keypoints, std-dev %.1f",
           self->match_sample, ELANPRESS_MATCH_SAMPLES, press_best,
           probe_frames, features->n, quality);
+
+  if (press_best < ELANPRESS_MATCH_MIN_PAIRS &&
+      self->num_resamples < ELANPRESS_RESAMPLE_MAX)
+    {
+      self->num_resamples++;
+      self->resample = TRUE;
+      self->wait_for_finger_off = FALSE;
+      elanpress_capture_touch (self, elanpress_match_touch_done);
+      return;
+    }
 
   if (self->match_sample < ELANPRESS_MATCH_SAMPLES)
     {

@@ -95,6 +95,18 @@
  * about a second */
 #define ELANPRESS_STILL_MAX_FRAMES 30
 
+/* When a press does not match, the finger is often not lifted but slid to a
+ * better spot. It is imaged again, without waiting for a lift, once it has
+ * come to rest somewhere else: when the frame correlates with the one that
+ * failed below ELANPRESS_MOVED_CORRELATION. The number of extra images per
+ * touch is kept small because each one is another chance for a stranger's
+ * finger too. A finger that stays put for ELANPRESS_RESAMPLE_STILL_FRAMES, or
+ * keeps moving for ELANPRESS_RESAMPLE_MAX_FRAMES, is reported as no match. */
+#define ELANPRESS_RESAMPLE_MAX 2
+#define ELANPRESS_MOVED_CORRELATION 0.8
+#define ELANPRESS_RESAMPLE_STILL_FRAMES 20
+#define ELANPRESS_RESAMPLE_MAX_FRAMES 60
+
 /* the background survives closing the device (see elanpress_close()), but not
  * for longer than this, so that it cannot fall behind the sensor's drift */
 #define ELANPRESS_BG_MAX_AGE_S 300
