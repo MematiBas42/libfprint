@@ -7,8 +7,9 @@
 > - a finger that slides into place is imaged once it holds still, and imaged
 >   again if it slides somewhere else after a press that did not match, up to
 >   three images per touch
-> - a finger resting on the sensor while the device is opened no longer spoils
->   the background that later presses are compared against
+> - a finger that is on the sensor before the device is opened is recognized
+>   without lifting it first, and no longer spoils the background that later
+>   presses are compared against
 > - keypoints of enrolled fingers are cached, so having several fingers
 >   enrolled no longer slows matching down
 > - 16 enrollment presses instead of 12 (existing prints keep working)

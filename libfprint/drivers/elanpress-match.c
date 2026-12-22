@@ -203,6 +203,42 @@ elanpress_frame_has_touch (const unsigned short *frame,
   return covered >= size * ELANPRESS_TOUCH_MIN_COVERAGE;
 }
 
+gboolean
+elanpress_frame_shows_finger (const unsigned short *frame, int w, int h)
+{
+  const int dist = ELANPRESS_CONTRAST_DISTANCE;
+  gdouble sum = 0;
+
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++)
+      {
+        int here = frame[y * w + x];
+
+        if (x + dist < w)
+          {
+            gdouble d = here - frame[y * w + x + dist];
+            sum += d * d;
+          }
+        if (y + dist < h)
+          {
+            gdouble d = here - frame[(y + dist) * w + x];
+            sum += d * d;
+          }
+      }
+
+  sum /= (w - dist) * h + w * (h - dist);
+  return sqrt (sum) >= ELANPRESS_FINGER_MIN_CONTRAST;
+}
+
+unsigned short
+elanpress_frame_floor (const unsigned short *frame, unsigned int size)
+{
+  g_autofree unsigned short *sorted = g_memdup2 (frame, size * sizeof (short));
+
+  qsort (sorted, size, sizeof (short), elanpress_cmp_short);
+  return sorted[size / 50];
+}
+
 gdouble
 elanpress_frame_correlation (const unsigned short *a, const unsigned short *b,
                              const unsigned short *background,

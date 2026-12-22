@@ -38,6 +38,9 @@ struct _FpiDeviceElanPress
   /* raw background frame (no finger), rotated to row-major */
   unsigned short *background;
   gint64          background_time;
+  /* no frame of the bare sensor was to be had yet, and the background is a
+   * flat stand-in (see elanpress_background_init()) */
+  gboolean        background_flat;
 
   /* most recent frame polled from the sensor, not yet classified as a
    * touch or a clear reading */
@@ -294,12 +297,43 @@ elanpress_warm_cache (FpiDeviceElanPress *self)
   self->cache_warm = TRUE;
 }
 
+/* Take the first background.
+ *
+ * If a finger is on the sensor already, which is common when unlocking right
+ * after locking, its image must not become the background: the finger would be
+ * invisible until lifted. Use a flat one at the level of the darkest pixels
+ * instead. That is enough to detect and image the finger, since the sensor's
+ * own pattern is faint next to ridges, and it is replaced by the first frame
+ * without a finger. */
+static void
+elanpress_background_init (FpiDeviceElanPress *self, unsigned short *frame)
+{
+  self->background_flat = elanpress_frame_shows_finger (frame, self->frame_width,
+                                                        self->frame_height);
+  if (self->background_flat)
+    {
+      unsigned int size = elanpress_frame_size (self);
+      unsigned short level = elanpress_frame_floor (frame, size);
+
+      for (unsigned int i = 0; i < size; i++)
+        frame[i] = level;
+      fp_dbg ("finger on the sensor already, using a flat background at %u", level);
+    }
+  else
+    {
+      fp_dbg ("captured background frame");
+    }
+
+  self->background = frame;
+  self->background_time = g_get_monotonic_time ();
+}
+
 /* Lower the background to a frame that reads clear, pixel by pixel.
  *
  * A finger only ever adds brightness, so a clear frame darker than the
  * background somewhere proves that the background still holds part of a
- * finger, typically one that rested on the sensor when the device was opened
- * and the first background was taken. Without this, that finger stays in the
+ * finger, such as the edge of one that touched the sensor too lightly to be
+ * noticed when the background was taken. Without this, it stays in the
  * reference until 50 clear polls in a row allow a retake: later presses then
  * barely differ from it, read as too little coverage to count, or get imaged
  * as a faint partial touch that matches nothing. */
@@ -411,15 +445,15 @@ elanpress_frame_cb (FpiUsbTransfer *transfer, FpDevice *dev,
 
       if (!self->background)
         {
-          self->background = frame;
-          self->background_time = g_get_monotonic_time ();
-          fp_dbg ("captured background frame");
+          elanpress_background_init (self, frame);
         }
-      else if (elanpress_frame_mean (frame, size) <=
+      else if (self->background_flat ||
+               elanpress_frame_mean (frame, size) <=
                elanpress_frame_mean (self->background, size))
         {
           g_free (self->background);
           self->background = frame;
+          self->background_flat = FALSE;
           self->background_time = g_get_monotonic_time ();
           fp_dbg ("background refreshed");
         }
@@ -436,6 +470,17 @@ elanpress_frame_cb (FpiUsbTransfer *transfer, FpDevice *dev,
     {
       g_free (self->last_frame);
       self->last_frame = frame;
+
+      if (self->background_flat &&
+          !elanpress_frame_shows_finger (frame, self->frame_width,
+                                         self->frame_height))
+        {
+          fp_dbg ("sensor bare, replacing the flat background");
+          memcpy (self->background, frame,
+                  elanpress_frame_size (self) * sizeof (unsigned short));
+          self->background_time = g_get_monotonic_time ();
+          self->background_flat = FALSE;
+        }
     }
 
   fpi_ssm_next_state (transfer->ssm);

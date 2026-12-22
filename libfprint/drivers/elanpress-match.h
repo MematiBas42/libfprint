@@ -86,6 +86,23 @@ typedef struct
  * rather than score like a stranger's finger. */
 #define ELANPRESS_MIN_QUALITY_STDDEV 10.0
 
+/* Whether a frame shows a finger can also be told without a background: the
+ * RMS difference between pixels this far apart, about half a ridge period,
+ * is far higher on ridges than on the bare sensor, and a brightness gradient
+ * across the sensor hardly affects it. On 2446 recorded frames of a 04f3:0c4f
+ * it was at most 107 with no finger, at least 257 with one that counts as a
+ * touch, and at least 888 with one covering the sensor. */
+#define ELANPRESS_CONTRAST_DISTANCE 4
+#define ELANPRESS_FINGER_MIN_CONTRAST 200.0
+
+gboolean elanpress_frame_shows_finger (const unsigned short *frame,
+                                       int w, int h);
+
+/* the level of the darkest pixels, save for the odd dead one: the bare
+ * sensor where a finger covers part of it, its valleys where it covers all */
+unsigned short elanpress_frame_floor (const unsigned short *frame,
+                                      unsigned int          size);
+
 /* Pearson correlation of two frames over the pixels either one has covered,
  * 0 if there are too few of them to tell */
 gdouble  elanpress_frame_correlation (const unsigned short *a,

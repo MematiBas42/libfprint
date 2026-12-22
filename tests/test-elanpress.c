@@ -441,13 +441,14 @@ test_stranger_never_rests (void)
   g_assert_cmpint (images_scored, <=, 1 + ELANPRESS_RESAMPLE_MAX);
 }
 
-/* the very first background is taken with a finger on the sensor */
+/* the first frame ever taken shows a finger, which lifts before it can be
+ * imaged */
 static void
 test_background_first_open (void)
 {
   const Key keys[] = {
-    { -1, SPOT, owner }, { .6, SPOT, owner }, { .61, LIFT },
-    { 1.4, 103, 99, owner }, { 2.4, LIFT },
+    { -1, SPOT, owner }, { .09, SPOT, owner }, { .1, LIFT },
+    { 1, 103, 99, owner }, { 2, LIFT },
   };
 
   device_close ();
@@ -455,6 +456,53 @@ test_background_first_open (void)
   play (keys, G_N_ELEMENTS (keys), 0);
   device_open ();
   g_assert_true (identify (one_print));
+  g_assert_cmpint (images_scored, ==, 1);
+}
+
+/* the finger is there before the sensor is, and stays: no lift needed */
+static void
+test_background_resting_finger (void)
+{
+  const Key keys[] = { { -1, 103, 99, owner }, { 4, 103, 99, owner }, { 4.01, LIFT } };
+
+  device_close ();
+  device_renew ();
+  play (keys, G_N_ELEMENTS (keys), 0);
+  device_open ();
+  g_assert_true (identify (one_print));
+  g_assert_cmpint (images_scored, ==, 1);
+}
+
+/* the same with a finger that is still sliding into place */
+static void
+test_background_sliding_finger (void)
+{
+  const Key keys[] = {
+    { -.2, 40, 160, owner }, { .5, 103, 99, owner }, { 4, 103, 99, owner }, { 4.01, LIFT },
+  };
+
+  device_close ();
+  device_renew ();
+  play (keys, G_N_ELEMENTS (keys), 0);
+  device_open ();
+  g_assert_true (identify (one_print));
+}
+
+/* a stranger's finger is turned down, and leaves no trace for the next press */
+static void
+test_background_resting_stranger (void)
+{
+  const Key before[] = { { -1, SPOT, stranger }, { 4, SPOT, stranger }, { 4.01, LIFT } };
+
+  device_close ();
+  device_renew ();
+  play (before, G_N_ELEMENTS (before), 0);
+  device_open ();
+  g_assert_false (identify (four_prints));
+  {
+    PLAY ({ 1, 103, 99, owner }, { 2, LIFT });
+    g_assert_true (identify (one_print));
+  }
 }
 
 /* a finger still rests on the sensor when fprintd claims it again */
@@ -518,6 +566,9 @@ main (int argc, char **argv)
   g_test_add_func ("/elanpress/stranger/slides", test_stranger_slides);
   g_test_add_func ("/elanpress/stranger/never-rests", test_stranger_never_rests);
   g_test_add_func ("/elanpress/background/first-open", test_background_first_open);
+  g_test_add_func ("/elanpress/background/resting-finger", test_background_resting_finger);
+  g_test_add_func ("/elanpress/background/sliding-finger", test_background_sliding_finger);
+  g_test_add_func ("/elanpress/background/resting-stranger", test_background_resting_stranger);
   g_test_add_func ("/elanpress/background/reopen", test_background_reopen);
   g_test_add_func ("/elanpress/background/expires", test_background_expires);
   result = g_test_run ();
