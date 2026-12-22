@@ -78,7 +78,7 @@
  * it overlaps, so more touches cover more of the finger: measured on
  * recorded presses, 1 genuine press in 40 failed to match against 8 stored
  * touches, 1 in 80 against 12 and 1 in 170 against 16. */
-#define ELANPRESS_ENROLL_STAGES 12
+#define ELANPRESS_ENROLL_STAGES 16
 
 /* time between detecting the finger and the first frame considered for
  * imaging it. The first frames catch it still landing, with only part of it

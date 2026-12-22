@@ -69,7 +69,7 @@ fprintd-enroll -f right-index-finger
 fprintd-verify -f right-index-finger
 ```
 
-Enrolling takes 12 separate presses. Press the pad firmly and cover it
+Enrolling takes 16 separate presses. Press the pad firmly and cover it
 properly as a light or partial touch is a common reason the enrolling fails.
 Each press only images part of your finger, so shift it a little between
 presses to cover more of it.
