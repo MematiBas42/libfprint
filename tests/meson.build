@@ -321,6 +321,24 @@ foreach test_name: unit_tests
     )
 endforeach
 
+# The elanpress tests run the driver itself against a simulated sensor
+if 'elanpress' in drivers
+    test('elanpress',
+        executable('test-elanpress',
+            sources: [
+                'test-elanpress.c',
+                '../libfprint/drivers/elanpress-match.c',
+                '../libfprint/drivers/elanpress-sift.c',
+            ],
+            dependencies: libfprint_private_dep,
+            c_args: common_cflags,
+            install: false),
+        suite: ['unit-tests', 'no-valgrind'],
+        env: envs,
+        timeout: 180,
+    )
+endif
+
 # Run udev rule generator with fatal warnings
 envs.set('UDEV_HWDB', udev_hwdb.full_path())
 envs.set('UDEV_HWDB_CHECK_CONTENTS', default_drivers_are_enabled ? '1' : '0')
