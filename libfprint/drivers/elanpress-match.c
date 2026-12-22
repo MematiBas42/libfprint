@@ -203,6 +203,41 @@ elanpress_frame_has_touch (const unsigned short *frame,
   return covered >= size * ELANPRESS_TOUCH_MIN_COVERAGE;
 }
 
+gdouble
+elanpress_frame_correlation (const unsigned short *a, const unsigned short *b,
+                             const unsigned short *background,
+                             unsigned int size)
+{
+  gdouble sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, va, vb;
+  unsigned int n = 0;
+
+  for (unsigned int i = 0; i < size; i++)
+    {
+      int da = (int) a[i] - (int) background[i];
+      int db = (int) b[i] - (int) background[i];
+
+      if (da < ELANPRESS_TOUCH_PIXEL_DELTA && db < ELANPRESS_TOUCH_PIXEL_DELTA)
+        continue;
+
+      sa += da;
+      sb += db;
+      saa += (gdouble) da * da;
+      sbb += (gdouble) db * db;
+      sab += (gdouble) da * db;
+      n++;
+    }
+
+  if (n < size * ELANPRESS_TOUCH_MIN_COVERAGE)
+    return 0.0;
+
+  va = saa - sa * sa / n;
+  vb = sbb - sb * sb / n;
+  if (va <= 0 || vb <= 0)
+    return 0.0;
+
+  return (sab - sa * sb / n) / sqrt (va * vb);
+}
+
 ElanpressFeatures *
 elanpress_image_features (const guint8 *img, int w, int h)
 {

@@ -80,10 +80,20 @@
  * touches, 1 in 80 against 12 and 1 in 170 against 16. */
 #define ELANPRESS_ENROLL_STAGES 12
 
-/* time between detecting the finger and imaging it. The first frames catch it
- * still landing, with only part of it in contact; from about 100 ms on the
- * image is as good as any later one. */
-#define ELANPRESS_SETTLE_MS 200
+/* time between detecting the finger and the first frame considered for
+ * imaging it. The first frames catch it still landing, with only part of it
+ * in contact; from about 100 ms on the image is as good as any later one. */
+#define ELANPRESS_SETTLE_MS 100
+
+/* A touch is imaged once two consecutive frames correlate this well over the
+ * covered area, so that a finger sliding into place is imaged where it comes
+ * to rest rather than on the way there. A finger at rest correlates at 0.999;
+ * a third of a pixel of movement between frames already drops below this. */
+#define ELANPRESS_STILL_CORRELATION 0.97
+
+/* frames to wait for the finger to hold still before imaging it regardless,
+ * about a second */
+#define ELANPRESS_STILL_MAX_FRAMES 30
 
 /* the background survives closing the device (see elanpress_close()), but not
  * for longer than this, so that it cannot fall behind the sensor's drift */

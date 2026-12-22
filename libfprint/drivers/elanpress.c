@@ -50,6 +50,11 @@ struct _FpiDeviceElanPress
   /* set once the settle delay has been granted for the touch in progress */
   gboolean        settled;
 
+  /* previous frame of the touch, to tell whether the finger holds still, and
+   * the frames spent waiting for it to */
+  unsigned short *prev_frame;
+  guint           still_frames;
+
   /* hold capture off until the sensor has read clear for a while, so that
    * one finger left resting cannot stand in for several separate presses.
    * It carries over from one action to the next: a touch is imaged as soon
@@ -319,7 +324,9 @@ elanpress_reset_capture (FpiDeviceElanPress *self)
   self->settled = FALSE;
   self->idle_frames = 0;
   self->bg_refresh = FALSE;
+  self->still_frames = 0;
   g_clear_pointer (&self->last_frame, g_free);
+  g_clear_pointer (&self->prev_frame, g_free);
 }
 
 static void
@@ -423,6 +430,31 @@ elanpress_frame_cb (FpiUsbTransfer *transfer, FpDevice *dev,
   fpi_ssm_next_state (transfer->ssm);
 }
 
+/* keep the frame as the image of the touch */
+static void
+elanpress_take_frame (FpiDeviceElanPress *self, unsigned short *frame)
+{
+  self->frames = g_slist_prepend (self->frames, frame);
+  self->num_frames++;
+  self->idle_frames = 0;
+}
+
+/* whether the finger has come to rest where the last frame shows it */
+static gboolean
+elanpress_finger_is_still (FpiDeviceElanPress *self)
+{
+  gdouble corr;
+
+  if (!self->prev_frame)
+    return FALSE;
+
+  corr = elanpress_frame_correlation (self->last_frame, self->prev_frame,
+                                      self->background,
+                                      elanpress_frame_size (self));
+  fp_dbg ("frame to frame correlation %.3f", corr);
+  return corr >= ELANPRESS_STILL_CORRELATION;
+}
+
 static void
 capture_run_state (FpiSsm *ssm, FpDevice *dev)
 {
@@ -523,20 +555,31 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
               break;
             }
 
-          self->frames = g_slist_prepend (self->frames,
-                                          g_steal_pointer (&self->last_frame));
-          self->num_frames++;
-          self->idle_frames = 0;
+          if (elanpress_finger_is_still (self) ||
+              ++self->still_frames >= ELANPRESS_STILL_MAX_FRAMES)
+            {
+              elanpress_take_frame (self, g_steal_pointer (&self->last_frame));
+              if (self->num_frames >= ELANPRESS_MAX_FRAMES)
+                fpi_ssm_mark_completed (ssm);
+              else
+                fpi_ssm_jump_to_state_delayed (ssm, CAPTURE_POLL_REQUEST,
+                                               ELANPRESS_POLL_INTERVAL_MS);
+              break;
+            }
 
-          if (self->num_frames >= ELANPRESS_MAX_FRAMES)
-            fpi_ssm_mark_completed (ssm);
-          else
-            fpi_ssm_jump_to_state_delayed (ssm, CAPTURE_POLL_REQUEST,
-                                           ELANPRESS_POLL_INTERVAL_MS);
+          /* still moving: compare the next frame against this one */
+          g_free (self->prev_frame);
+          self->prev_frame = g_steal_pointer (&self->last_frame);
+          fpi_ssm_jump_to_state_delayed (ssm, CAPTURE_POLL_REQUEST,
+                                         ELANPRESS_IDLE_POLL_INTERVAL_MS);
           break;
         }
 
       g_clear_pointer (&self->last_frame, g_free);
+
+      /* a tap too short to come to rest: use the last frame it left */
+      if (self->num_frames == 0 && self->prev_frame)
+        elanpress_take_frame (self, g_steal_pointer (&self->prev_frame));
 
       if (self->num_frames > 0)
         {

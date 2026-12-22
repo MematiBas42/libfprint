@@ -86,6 +86,13 @@ typedef struct
  * rather than score like a stranger's finger. */
 #define ELANPRESS_MIN_QUALITY_STDDEV 10.0
 
+/* Pearson correlation of two frames over the pixels either one has covered,
+ * 0 if there are too few of them to tell */
+gdouble  elanpress_frame_correlation (const unsigned short *a,
+                                      const unsigned short *b,
+                                      const unsigned short *background,
+                                      unsigned int          size);
+
 void     elanpress_rotate_frame (const guint8 *raw, unsigned short *out,
                                  int w, int h);
 guint8 * elanpress_process_frames (GSList *frames, int num_frames,
