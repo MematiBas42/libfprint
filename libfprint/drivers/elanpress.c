@@ -37,6 +37,7 @@ struct _FpiDeviceElanPress
 
   /* raw background frame (no finger), rotated to row-major */
   unsigned short *background;
+  gint64          background_time;
 
   /* most recent frame polled from the sensor, not yet classified as a
    * touch or a clear reading */
@@ -202,6 +203,35 @@ elanpress_match_print (FpiDeviceElanPress *self, const ElanpressFeatures *probe,
   return best;
 }
 
+/* Lower the background to a frame that reads clear, pixel by pixel.
+ *
+ * A finger only ever adds brightness, so a clear frame darker than the
+ * background somewhere proves that the background still holds part of a
+ * finger, typically one that rested on the sensor when the device was opened
+ * and the first background was taken. Without this, that finger stays in the
+ * reference until 50 clear polls in a row allow a retake: later presses then
+ * barely differ from it, read as too little coverage to count, or get imaged
+ * as a faint partial touch that matches nothing. */
+static void
+elanpress_background_lower (unsigned short       *background,
+                            const unsigned short *frame,
+                            unsigned int          size)
+{
+  guint healed = 0;
+
+  for (unsigned int i = 0; i < size; i++)
+    {
+      if (frame[i] >= background[i])
+        continue;
+      if (background[i] - frame[i] >= ELANPRESS_TOUCH_PIXEL_DELTA)
+        healed++;
+      background[i] = frame[i];
+    }
+
+  if (healed > 0)
+    fp_dbg ("background held a finger, cleared %u pixels", healed);
+}
+
 /* === USB helpers === */
 
 static void
@@ -287,6 +317,7 @@ elanpress_frame_cb (FpiUsbTransfer *transfer, FpDevice *dev,
       if (!self->background)
         {
           self->background = frame;
+          self->background_time = g_get_monotonic_time ();
           fp_dbg ("captured background frame");
         }
       else if (elanpress_frame_mean (frame, size) <=
@@ -294,6 +325,7 @@ elanpress_frame_cb (FpiUsbTransfer *transfer, FpDevice *dev,
         {
           g_free (self->background);
           self->background = frame;
+          self->background_time = g_get_monotonic_time ();
           fp_dbg ("background refreshed");
         }
       else
@@ -371,6 +403,10 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
       fp_dbg ("poll: %s (coverage %.1f%%, mean delta %.0f)",
               has_touch ? "touch" : "clear",
               stats.coverage * 100, stats.mean_delta);
+
+      if (!has_touch && self->last_frame && self->background)
+        elanpress_background_lower (self->background, self->last_frame,
+                                    elanpress_frame_size (self));
 
       if (self->wait_for_finger_off)
         {
@@ -892,6 +928,10 @@ elanpress_open (FpDevice *dev)
    * the user meant for it, so it is imaged rather than waited out */
   self->wait_for_finger_off = FALSE;
 
+  if (g_get_monotonic_time () - self->background_time >
+      (gint64) ELANPRESS_BG_MAX_AGE_S * G_USEC_PER_SEC)
+    g_clear_pointer (&self->background, g_free);
+
   if (!g_usb_device_claim_interface (fpi_device_get_usb_device (dev),
                                      0, 0, &error))
     {
@@ -911,7 +951,9 @@ elanpress_close (FpDevice *dev)
 
   elanpress_reset_capture (self);
   elanpress_match_cleanup (self);
-  g_clear_pointer (&self->background, g_free);
+  /* the background is kept for the next open: fprintd opens the device for
+   * every claim, often while the finger that just failed still rests on the
+   * sensor, and a background taken then would hold that finger */
   g_clear_pointer (&self->enroll_images, g_ptr_array_unref);
 
   g_usb_device_release_interface (fpi_device_get_usb_device (dev),
@@ -932,9 +974,21 @@ fpi_device_elanpress_init (FpiDeviceElanPress *self)
 }
 
 static void
+fpi_device_elanpress_finalize (GObject *object)
+{
+  FpiDeviceElanPress *self = FPI_DEVICE_ELANPRESS (object);
+
+  g_clear_pointer (&self->background, g_free);
+
+  G_OBJECT_CLASS (fpi_device_elanpress_parent_class)->finalize (object);
+}
+
+static void
 fpi_device_elanpress_class_init (FpiDeviceElanPressClass *klass)
 {
   FpDeviceClass *dev_class = FP_DEVICE_CLASS (klass);
+
+  G_OBJECT_CLASS (klass)->finalize = fpi_device_elanpress_finalize;
 
   dev_class->id = "elanpress";
   dev_class->full_name = "ElanTech press-type fingerprint sensor";

@@ -85,6 +85,10 @@
  * image is as good as any later one. */
 #define ELANPRESS_SETTLE_MS 200
 
+/* the background survives closing the device (see elanpress_close()), but not
+ * for longer than this, so that it cannot fall behind the sensor's drift */
+#define ELANPRESS_BG_MAX_AGE_S 300
+
 /* separate presses averaged into one verify/identify decision.
  *
  * Resampling until some press cleared the threshold made the verdict the best
