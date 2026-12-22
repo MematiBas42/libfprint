@@ -72,6 +72,11 @@ struct _FpiDeviceElanPress
   gdouble        *score_sums;
   guint           num_score_sums;
 
+  /* keypoints of enrolled images, by image content: extracting them takes far
+   * longer than comparing them, and the same prints come back every time */
+  GHashTable     *feature_cache;
+  gboolean        cache_warm;
+
   /* processed images collected during enrollment */
   GPtrArray      *enroll_images;
   int             enroll_stage;
@@ -174,6 +179,29 @@ elanpress_print_get_images (FpiDeviceElanPress *self, FpPrint *print)
   return images;
 }
 
+static const ElanpressFeatures *
+elanpress_enrolled_features (FpiDeviceElanPress *self, const guint8 *image,
+                             gboolean *was_cached)
+{
+  g_autoptr(GBytes) key = g_bytes_new_static (image, elanpress_frame_size (self));
+  ElanpressFeatures *features = g_hash_table_lookup (self->feature_cache, key);
+
+  if (was_cached)
+    *was_cached = features != NULL;
+  if (features)
+    return features;
+
+  if (g_hash_table_size (self->feature_cache) >= ELANPRESS_FEATURE_CACHE_MAX)
+    g_hash_table_remove_all (self->feature_cache);
+
+  features = elanpress_image_features (image, self->frame_width,
+                                       self->frame_height);
+  g_hash_table_insert (self->feature_cache,
+                       g_bytes_new (image, elanpress_frame_size (self)),
+                       features);
+  return features;
+}
+
 /* the most keypoint pairs the probe shares with any one image of the print,
  * or -1 if the print is unusable */
 static gint
@@ -188,9 +216,8 @@ elanpress_match_print (FpiDeviceElanPress *self, const ElanpressFeatures *probe,
 
   for (guint i = 0; i < images->len; i++)
     {
-      g_autoptr(ElanpressFeatures) enrolled =
-        elanpress_image_features (g_ptr_array_index (images, i),
-                                  self->frame_width, self->frame_height);
+      const ElanpressFeatures *enrolled =
+        elanpress_enrolled_features (self, g_ptr_array_index (images, i), NULL);
       guint pairs = elanpress_match_features (probe, enrolled);
 
       fp_dbg ("  enrolled image %u/%u: %u pairs", i + 1, images->len, pairs);
@@ -201,6 +228,56 @@ elanpress_match_print (FpiDeviceElanPress *self, const ElanpressFeatures *probe,
     }
 
   return best;
+}
+
+/* extract the keypoints of one enrolled image that is not cached yet; called
+ * between polls while waiting for a finger, so that it does not have to be
+ * done once the finger is there */
+static void
+elanpress_warm_cache (FpiDeviceElanPress *self)
+{
+  FpDevice *dev = FP_DEVICE (self);
+  GPtrArray *gallery = NULL;
+  FpPrint *print = NULL;
+  guint n = 1, total = 0;
+
+  if (self->cache_warm)
+    return;
+
+  if (fpi_device_get_current_action (dev) == FPI_DEVICE_ACTION_IDENTIFY)
+    {
+      fpi_device_get_identify_data (dev, &gallery);
+      n = gallery ? gallery->len : 0;
+    }
+  else if (fpi_device_get_current_action (dev) == FPI_DEVICE_ACTION_VERIFY)
+    {
+      fpi_device_get_verify_data (dev, &print);
+    }
+  else
+    {
+      return;
+    }
+
+  for (guint i = 0; i < n; i++)
+    {
+      g_autoptr(GPtrArray) images =
+        elanpress_print_get_images (self, gallery ? g_ptr_array_index (gallery, i) : print);
+
+      for (guint j = 0; images && j < images->len; j++)
+        {
+          gboolean was_cached;
+
+          /* more than fits would evict what was just put in */
+          if (++total > ELANPRESS_FEATURE_CACHE_MAX)
+            break;
+          elanpress_enrolled_features (self, g_ptr_array_index (images, j),
+                                       &was_cached);
+          if (!was_cached)
+            return;
+        }
+    }
+
+  self->cache_warm = TRUE;
 }
 
 /* Lower the background to a frame that reads clear, pixel by pixel.
@@ -484,6 +561,7 @@ capture_run_state (FpiSsm *ssm, FpDevice *dev)
               break;
             }
 
+          elanpress_warm_cache (self);
           fpi_ssm_jump_to_state_delayed (ssm, CAPTURE_POLL_REQUEST,
                                          ELANPRESS_IDLE_POLL_INTERVAL_MS);
         }
@@ -787,6 +865,9 @@ elanpress_match_touch_done (FpiSsm *ssm, FpDevice *dev, GError *error)
            * never wins instead of dragging its own running total down */
           self->score_sums[i] += MAX (c, 0);
           press_best = MAX (press_best, c);
+          /* one confident hit is enough; spare the remaining prints */
+          if (press_best >= ELANPRESS_MATCH_MIN_PAIRS)
+            break;
         }
     }
   else
@@ -842,6 +923,7 @@ elanpress_identify_verify (FpDevice *dev)
 
   self->match_sample = 0;
   self->match_retries = 0;
+  self->cache_warm = FALSE;
   self->finger_off_frames = 0;
   elanpress_match_cleanup (self);
 
@@ -971,6 +1053,10 @@ elanpress_cancel (FpDevice *dev)
 static void
 fpi_device_elanpress_init (FpiDeviceElanPress *self)
 {
+  self->feature_cache =
+    g_hash_table_new_full (g_bytes_hash, g_bytes_equal,
+                           (GDestroyNotify) g_bytes_unref,
+                           (GDestroyNotify) elanpress_features_free);
 }
 
 static void
@@ -979,6 +1065,7 @@ fpi_device_elanpress_finalize (GObject *object)
   FpiDeviceElanPress *self = FPI_DEVICE_ELANPRESS (object);
 
   g_clear_pointer (&self->background, g_free);
+  g_clear_pointer (&self->feature_cache, g_hash_table_unref);
 
   G_OBJECT_CLASS (fpi_device_elanpress_parent_class)->finalize (object);
 }

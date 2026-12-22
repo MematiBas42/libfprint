@@ -89,6 +89,9 @@
  * for longer than this, so that it cannot fall behind the sensor's drift */
 #define ELANPRESS_BG_MAX_AGE_S 300
 
+/* enrolled images whose keypoints are kept in memory */
+#define ELANPRESS_FEATURE_CACHE_MAX 256
+
 /* separate presses averaged into one verify/identify decision.
  *
  * Resampling until some press cleared the threshold made the verdict the best
