@@ -1,5 +1,25 @@
 # LibFPrint Elanpress for 04f3:0c6e
 
+> **About this fork.** It adds a few changes on top of
+> [filip-rs/libfprint](https://github.com/filip-rs/libfprint), where the
+> `elanpress` driver is developed:
+>
+> - a finger that slides into place is imaged once it holds still, and imaged
+>   again if it slides somewhere else after a press that did not match, up to
+>   three images per touch
+> - a finger resting on the sensor while the device is opened no longer spoils
+>   the background that later presses are compared against
+> - keypoints of enrolled fingers are cached, so having several fingers
+>   enrolled no longer slows matching down
+> - 16 enrollment presses instead of 12 (existing prints keep working)
+> - tests that run the driver against a simulated sensor
+>   (`meson test -C build elanpress`)
+>
+> The match threshold is unchanged. I use this on an Acer Nitro ANV15-51 with
+> 04f3:0c4f; the other sensors are untested. To build it, follow the steps
+> below with `https://github.com/MematiBas42/libfprint.git` as the repository.
+> The AUR package builds the original driver, without these changes.
+
 This is a personal fork of mine made after capturing some fingerprint packets
 from the windows driver to attempt to get the sensor functional on linux. It is
 in a working state and I use it daily.
